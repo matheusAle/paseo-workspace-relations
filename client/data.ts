@@ -1,129 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  getPaseoClient,
-  useAgents,
-  useHosts,
-  usePaseo,
-  useWorkspaces,
-  type PluginPaseoApi,
-  type WorkspaceRef,
-} from "@getpaseo/plugin/client";
+import { getPaseoClient, useAgents, useHosts, useWorkspaces } from "@getpaseo/plugin/client";
+import { hostWorkspaceKey, useRecordedParents, type PaseoWorkspace } from "./workspace-store";
 
-/**
- * The daemon's full workspace descriptor, reached through the SDK. Importing it from
- * @getpaseo/client would need that package installed, which a Git install doesn't do.
- */
-export type PaseoWorkspace = NonNullable<ReturnType<ReturnType<PluginPaseoApi["workspaces"]["ref"]>["current"]>>;
-
-/**
- * The daemon's full workspace descriptor: PR runtime (number, state, checks, mergeable), services,
- * git runtime. The plugin snapshot doesn't carry these, so each row reads its own descriptor.
- */
-export function useWorkspaceDescriptor(ref: WorkspaceRef): PaseoWorkspace | null {
-  const paseo = usePaseo();
-  const online = useHosts().some((host) => host.serverId === ref.hostId && host.status === "online");
-  // A handle can't be made for a disconnected host; try again when it comes back.
-  const handle = useMemo(() => {
-    if (!online) return null;
-    try {
-      return paseo.workspaces.ref(ref);
-    } catch {
-      return null;
-    }
-  }, [paseo, ref.key, online]);
-  const [descriptor, setDescriptor] = useState<PaseoWorkspace | null>(() => handle?.current() ?? null);
-
-  useEffect(() => {
-    if (!handle) return;
-    let alive = true;
-    const unsubscribe = handle.subscribe(() => {
-      if (alive) setDescriptor(handle.current());
-    });
-    handle
-      .refresh()
-      .then((next) => {
-        if (alive) setDescriptor(next);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      unsubscribe();
-    };
-  }, [handle]);
-
-  return descriptor;
-}
+export { useWorkspaceDescriptor, type PaseoWorkspace } from "./workspace-store";
 
 const ROOT = "__root__";
 
-function hostWorkspaceId(hostId: string, workspaceId: string): string {
-  return `${hostId}\u0000${workspaceId}`;
-}
-
-function useOnlineHostIds(): string[] {
+export function useOnlineHostIds(): string[] {
   const hosts = useHosts();
   const joined = hosts
     .filter((host) => host.status === "online")
     .map((host) => host.serverId)
     .join("\u0000");
   return useMemo(() => (joined ? joined.split("\u0000") : []), [joined]);
-}
-
-/**
- * hostId+workspaceId -> the workspace that created it. The daemon records this on the workspace
- * itself when an agent creates one, but the plugin snapshot doesn't carry it, so read each host's
- * workspace list once and follow its updates.
- */
-function useRecordedParents(): ReadonlyMap<string, string> {
-  const serverIds = useOnlineHostIds();
-  const [parents, setParents] = useState<ReadonlyMap<string, string>>(() => new Map());
-
-  useEffect(() => {
-    let alive = true;
-    const unsubscribers: (() => void)[] = [];
-    const record = (serverId: string, workspace: PaseoWorkspace) => {
-      const key = hostWorkspaceId(serverId, workspace.id);
-      setParents((current) => {
-        const parent = workspace.parentWorkspaceId;
-        if (parent ? current.get(key) === parent : !current.has(key)) return current;
-        const next = new Map(current);
-        if (parent) next.set(key, parent);
-        else next.delete(key);
-        return next;
-      });
-    };
-
-    for (const serverId of serverIds) {
-      let api: ReturnType<typeof getPaseoClient>;
-      try {
-        api = getPaseoClient(serverId);
-      } catch {
-        // The host dropped between the host list and this effect; its next status change reruns it.
-        continue;
-      }
-      unsubscribers.push(
-        api.workspaces.subscribe((update) => {
-          if (alive && update.kind === "upsert") record(serverId, update.workspace);
-        }),
-      );
-      void (async () => {
-        let cursor: string | undefined;
-        for (let page = 0; page < 20; page += 1) {
-          const result = await api.workspaces.list({ includeBackground: true, page: { limit: 200, cursor } });
-          if (!alive) return;
-          for (const workspace of result.entries) record(serverId, workspace);
-          if (!result.pageInfo.hasMore || !result.pageInfo.nextCursor) return;
-          cursor = result.pageInfo.nextCursor;
-        }
-      })().catch(() => {});
-    }
-    return () => {
-      alive = false;
-      for (const unsubscribe of unsubscribers) unsubscribe();
-    };
-  }, [serverIds]);
-
-  return parents;
 }
 
 /**
@@ -140,7 +29,7 @@ export function useParentWorkspaces(): ReadonlyMap<string, string> {
 
   return useMemo(() => {
     const keyOf = new Map<string, string>();
-    for (const ref of allWorkspaces) keyOf.set(hostWorkspaceId(ref.hostId, ref.id), ref.key);
+    for (const ref of allWorkspaces) keyOf.set(hostWorkspaceKey(ref.hostId, ref.id), ref.key);
 
     const parentOf = new Map<string, string>();
     const workspaceOfAgent = new Map<string, string>();
@@ -156,8 +45,8 @@ export function useParentWorkspaces(): ReadonlyMap<string, string> {
       }
     }
     for (const ref of allWorkspaces) {
-      const parentId = recorded.get(hostWorkspaceId(ref.hostId, ref.id));
-      const parentKey = parentId ? keyOf.get(hostWorkspaceId(ref.hostId, parentId)) : undefined;
+      const parentId = recorded.get(hostWorkspaceKey(ref.hostId, ref.id));
+      const parentKey = parentId ? keyOf.get(hostWorkspaceKey(ref.hostId, parentId)) : undefined;
       if (parentKey && parentKey !== ref.key) parentOf.set(ref.key, parentKey);
     }
     return parentOf;

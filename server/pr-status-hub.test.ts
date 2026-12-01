@@ -115,6 +115,47 @@ describe("createPrStatusHub", () => {
     expect(resolve).not.toHaveBeenCalled();
   });
 
+  it("keeps showing the last status when a fetch fails", async () => {
+    let fail = false;
+    const resolve = vi.fn(async () => {
+      if (fail) throw new Error("gh: request timed out");
+      return OPEN;
+    });
+    const hub = createPrStatusHub(resolve);
+    const row = watcher();
+    hub.watch({ workspaceId: "w1", intervalSeconds: 60, context: null, push: row.push, signal: row.controller.signal });
+    await settle();
+
+    fail = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(row.received).toEqual([OPEN]);
+
+    fail = false;
+    expect(hub.refresh(["w1"], true)).toBe(1);
+    await settle();
+    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(row.received).toEqual([OPEN]);
+  });
+
+  it("fetches through a watcher that is still connected after an older one leaves", async () => {
+    const contexts: string[] = [];
+    const resolve = vi.fn(async (_id: string, context: string) => {
+      contexts.push(context);
+      return OPEN;
+    });
+    const hub = createPrStatusHub<string>(resolve);
+    const first = watcher();
+    const second = watcher();
+    hub.watch({ workspaceId: "w1", intervalSeconds: 60, context: "first", push: first.push, signal: first.controller.signal });
+    await settle();
+    hub.watch({ workspaceId: "w1", intervalSeconds: 60, context: "second", push: second.push, signal: second.controller.signal });
+    second.controller.abort();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(contexts).toEqual(["first", "first"]);
+  });
+
   it("stops polling when the last watcher leaves", async () => {
     const { resolve, calls } = fakeResolve();
     const hub = createPrStatusHub(resolve);

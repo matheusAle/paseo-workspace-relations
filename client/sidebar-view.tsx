@@ -15,7 +15,7 @@ import { buildForest, someInTree, type RelationNode } from "../shared/relations"
 import { DEFAULT_SIDEBAR_SETTINGS, sidebarSettings, type SidebarSettings } from "../shared/settings";
 import { useImportAppOrder } from "./app-order";
 import { SidebarContext, useSidebar, type SidebarContextValue } from "./context";
-import { projectKeyId, useParentWorkspaces, useProjectKeys } from "./data";
+import { projectKeyId, useOnlineHostIds, useParentWorkspaces, useProjectKeys } from "./data";
 import { DisplayMenu } from "./display-menu";
 import { mostUrgent } from "./glyphs";
 import { LayerHost, useLayer } from "./layer";
@@ -30,6 +30,7 @@ import {
   StatusHeader,
 } from "./sections";
 import { DragScopeContext, SortableList } from "./sortable";
+import { useWorkspaceStreams } from "./workspace-store";
 import { INDENT, ROW_GLYPH_CENTER, WorkspaceRow } from "./workspace-row";
 
 const SHOW_MORE_LIMIT = 7;
@@ -423,6 +424,8 @@ export function RelationsSidebarView({ theme, layout, active, navigation, dismis
   const settingsState = useSettings(sidebarSettings);
   const settings = settingsState.status === "ready" ? settingsState.values : DEFAULT_SIDEBAR_SETTINGS;
   const hosts = useHosts();
+  // Live workspace details (services, pull request runtime, parent links) for every row below.
+  useWorkspaceStreams(useOnlineHostIds());
   const projectKeys = useProjectKeys();
   const labelGroups = useWorkspaces({ groupBy: (workspace) => [...workspace.labels] });
 

@@ -16,15 +16,16 @@ export interface PrStatusHub<Context> {
   refresh(workspaceIds: readonly string[], force: boolean): number;
 }
 
-interface Watcher {
+interface Watcher<Context> {
   readonly intervalSeconds: number;
   readonly push: (event: PrStatusEvent) => unknown;
+  /** The client connection this watcher came in on; fetches use a watcher still connected. */
+  readonly context: Context;
 }
 
 interface Entry<Context> {
   readonly workspaceId: string;
-  readonly watchers: Set<Watcher>;
-  context: Context;
+  readonly watchers: Set<Watcher<Context>>;
   last: PrStatusEvent | null;
   lastJson: string | null;
   running: boolean;
@@ -47,7 +48,7 @@ export function createPrStatusHub<Context>(
   const now = options.now ?? Date.now;
   const entries = new Map<string, Entry<Context>>();
 
-  const send = (watcher: Watcher, event: PrStatusEvent) => {
+  const send = (watcher: Watcher<Context>, event: PrStatusEvent) => {
     void Promise.resolve()
       .then(() => watcher.push(event))
       .catch(() => {});
@@ -58,8 +59,11 @@ export function createPrStatusHub<Context>(
       if (force) entry.forceQueued = true;
       return;
     }
+    // The newest watcher's connection: an older one may have closed while others still watch.
+    const watcher = [...entry.watchers].at(-1);
+    if (!watcher) return;
     entry.running = true;
-    void resolve(entry.workspaceId, entry.context, force)
+    void resolve(entry.workspaceId, watcher.context, force)
       .then((event) => {
         if (entries.get(entry.workspaceId) !== entry) return;
         const json = JSON.stringify(event);
@@ -97,7 +101,6 @@ export function createPrStatusHub<Context>(
         entry = {
           workspaceId,
           watchers: new Set(),
-          context,
           last: null,
           lastJson: null,
           running: false,
@@ -109,8 +112,7 @@ export function createPrStatusHub<Context>(
         entries.set(workspaceId, entry);
       }
       const current = entry;
-      current.context = context;
-      const watcher: Watcher = { intervalSeconds, push };
+      const watcher: Watcher<Context> = { intervalSeconds, push, context };
       current.watchers.add(watcher);
       if (current.last) send(watcher, current.last);
       else run(current, false);

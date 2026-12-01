@@ -17,13 +17,18 @@ export async function resolveWorkspacePrStatus(
   paseo: PluginHandlerContext["paseo"],
   force: boolean,
 ): Promise<PrStatusEvent> {
-  // A fresh handle knows nothing until refreshed; its directory reads null before that.
-  const workspace = await paseo.workspaces
-    .ref(workspaceId)
-    .refresh()
-    .catch(() => null);
+  // A fresh handle knows nothing until refreshed; its directory reads null before that. A failed
+  // lookup throws, so the hub keeps showing the last status instead of clearing it.
+  const workspace = await paseo.workspaces.ref(workspaceId).refresh();
   const directory = workspace?.workspaceDirectory ?? null;
   return directory ? resolvePrStatus(directory, force) : NOT_FOUND;
+}
+
+/** The forge CLI saying the branch has no pull request, as opposed to failing to answer. */
+function isNoChangeRequest(error: unknown): boolean {
+  const failure = error as { stderr?: unknown; message?: unknown } | null;
+  const text = [failure?.stderr, failure?.message].filter((part) => typeof part === "string").join("\n");
+  return /no (?:open )?(?:pull|merge) requests? (?:found|available)|could not find any (?:pull|merge) requests?/i.test(text);
 }
 
 async function resolvePrStatus(cwd: string, force: boolean): Promise<PrStatusEvent> {
@@ -31,8 +36,10 @@ async function resolvePrStatus(cwd: string, force: boolean): Promise<PrStatusEve
   try {
     if (origin && /github\.com/i.test(origin)) return await fetchGithubStatus(cwd, origin, force);
     if (origin && /gitlab\.com/i.test(origin)) return await fetchGitlabStatus(cwd);
-  } catch {
-    // No PR for this branch, or the CLI isn't authenticated — show nothing rather than an error.
+  } catch (error) {
+    if (isNoChangeRequest(error)) return NOT_FOUND;
+    // Timeouts, network errors, rate limits, a signed-out CLI: keep the last status.
+    throw error;
   }
   return NOT_FOUND;
 }
