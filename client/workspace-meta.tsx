@@ -3,10 +3,10 @@ import { Pressable, Text, View, type GestureResponderEvent } from "react-native"
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { checkIndicatorSvg, summarizeChecks, type CheckSummary } from "../shared/checks";
 import type { PrStatusEvent } from "../shared/pr-status";
 import { useSidebar } from "./context";
 import {
-  checksStateOf,
   primaryServiceOf,
   pullRequestNumberOf,
   pullRequestChangeKey,
@@ -30,6 +30,27 @@ function Glyph({ icon, color, text, textColor }: { icon: string; color: string; 
       {text ? (
         <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: textColor ?? color }}>
           {text}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const CHECK_ACCESSIBLE = { passed: "Checks passed", failed: "Checks failed", running: "Checks running" } as const;
+
+/** The app's checks glyph: a check, a cross, or a pie filling as checks finish, inside one circle. */
+function ChecksItem({ summary, withText, palette }: { summary: CheckSummary; withText: boolean; palette: Palette }) {
+  const color =
+    summary.state === "passed" ? palette.success : summary.state === "failed" ? palette.danger : palette.warning;
+  return (
+    <View
+      accessibilityLabel={CHECK_ACCESSIBLE[summary.state]}
+      style={{ flexDirection: "row", alignItems: "center", gap: 3, minWidth: 0 }}
+    >
+      <Icon icon={{ svg: checkIndicatorSvg(summary, color) }} size={12} color={color} />
+      {withText ? (
+        <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color }}>
+          {summary.state}
         </Text>
       ) : null}
     </View>
@@ -177,13 +198,11 @@ export function WorkspaceMeta({
     });
   }
 
-  const checks = checksStateOf(pullRequest);
-  if (settings.checks !== "hidden" && checks !== "none") {
-    const icon = checks === "passed" ? "CircleCheck" : checks === "failed" ? "CircleX" : "CircleDashed";
-    const color = checks === "passed" ? palette.success : checks === "failed" ? palette.danger : palette.warning;
+  const checks = pullRequest ? summarizeChecks(pullRequest.checks, pullRequest.checksStatus) : null;
+  if (settings.checks !== "hidden" && checks) {
     tail.push({
       key: "checks",
-      node: <Glyph icon={icon} color={color} text={settings.checks === "iconAndText" ? checks : undefined} />,
+      node: <ChecksItem summary={checks} withText={settings.checks === "iconAndText"} palette={palette} />,
     });
   }
 

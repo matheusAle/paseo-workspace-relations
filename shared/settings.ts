@@ -15,7 +15,8 @@ export const SidebarSettingsSchema = z.object({
       labels: z.boolean().default(true),
     })
     .default({ branch: false, project: false, host: true, pullRequest: true, services: true, labels: true }),
-  checks: z.enum(["iconAndText", "icon", "hidden"]).default("icon"),
+  // The app's default shows the state's word beside the glyph.
+  checks: z.enum(["iconAndText", "icon", "hidden"]).default("iconAndText"),
   trailing: z.enum(["timestamp", "diff", "none"]).default("timestamp"),
   hostFilter: z.array(z.string()).default([]),
   projectFilter: z.array(z.string()).default([]),

@@ -90,8 +90,6 @@ export function useProjectKeys(): ReadonlyMap<string, string> | null {
   return keys;
 }
 
-export type ChecksState = "passed" | "failed" | "running" | "none";
-
 type PullRequest = NonNullable<NonNullable<PaseoWorkspace["githubRuntime"]>["pullRequest"]>;
 
 export function pullRequestOf(descriptor: PaseoWorkspace | null): PullRequest | null {
@@ -114,18 +112,6 @@ export function pullRequestChangeKey(pullRequest: PullRequest | null): string | 
     pullRequest.reviewDecision,
     pullRequest.checksStatus,
   ].join("|");
-}
-
-export function checksStateOf(pullRequest: PullRequest | null): ChecksState {
-  if (!pullRequest) return "none";
-  const checks = pullRequest.checks ?? [];
-  if (checks.some((check) => check.status === "failure")) return "failed";
-  if (checks.some((check) => check.status === "pending")) return "running";
-  if (checks.some((check) => check.status === "success")) return "passed";
-  if (pullRequest.checksStatus === "failure") return "failed";
-  if (pullRequest.checksStatus === "pending") return "running";
-  if (pullRequest.checksStatus === "success") return "passed";
-  return "none";
 }
 
 export interface CheckCounts {
