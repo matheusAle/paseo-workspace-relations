@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { getPaseoClient, useAgents, useHosts, useWorkspaces } from "@getpaseo/plugin/client";
+import { getPaseoClient, useAgents, useHosts, useWorkspaces, type WorkspaceRef } from "@getpaseo/plugin/client";
+import { agentState, countAgentStates, type AgentState, type AgentStateCount } from "../shared/agent-states";
 import { hostWorkspaceKey, useRecordedParents, type PaseoWorkspace } from "./workspace-store";
 
 export { useWorkspaceDescriptor, type PaseoWorkspace } from "./workspace-store";
@@ -51,6 +52,22 @@ export function useParentWorkspaces(): ReadonlyMap<string, string> {
     }
     return parentOf;
   }, [recorded, allWorkspaces, byParentAgent, agentsByWorkspace]);
+}
+
+/**
+ * How many of a workspace's agents are in each state. Background helpers are left out, as the
+ * app leaves them out of attention. Grouping by state keeps the result's identity while the
+ * counts stay the same, so the row only re-renders when they change.
+ */
+export function useAgentStateCounts(workspaceRef: WorkspaceRef): AgentStateCount[] {
+  const groups = useAgents({
+    where: (agent) => agent.workspace.key === workspaceRef.key && !agent.background,
+    groupBy: (agent) => agentState(agent),
+  });
+  return useMemo(
+    () => countAgentStates(groups.flatMap((group) => group.items.map(() => group.key as AgentState))),
+    [groups],
+  );
 }
 
 export function projectKeyId(hostId: string, projectId: string): string {

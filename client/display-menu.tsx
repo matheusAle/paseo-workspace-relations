@@ -34,6 +34,7 @@ const SHOW_ITEMS: readonly { key: keyof SidebarSettings["show"]; label: string; 
   { key: "pullRequest", label: "Pull request", icon: "GitPullRequest" },
   { key: "services", label: "Services", icon: "Globe" },
   { key: "labels", label: "Labels", icon: "Tag" },
+  { key: "agents", label: "Agent states", icon: "Bot" },
 ];
 
 function toggled(list: readonly string[], value: string): string[] {

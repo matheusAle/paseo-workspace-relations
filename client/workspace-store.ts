@@ -80,6 +80,21 @@ function streamHost(serverId: string): () => void {
     }
   });
 
+  // Services come on their own event, not as workspace updates: without it a service that stopped
+  // or exited kept its "running" lifecycle here, and the row kept it green.
+  const scriptEvents = api.observeEvents(["script_status_update"]);
+  scriptEvents.subscribe({
+    snapshot: () => {},
+    update: (message) => {
+      if (!alive || message.type !== "script_status_update") return;
+      const key = storeKey(serverId, message.payload.workspaceId);
+      const current = descriptors.get(key);
+      if (!current) return;
+      descriptors.set(key, { ...current, scripts: message.payload.scripts });
+      notify([key]);
+    },
+  });
+
   const take = (entries: readonly PaseoWorkspace[]) => {
     const keys: string[] = [];
     for (const workspace of entries) {
@@ -115,6 +130,7 @@ function streamHost(serverId: string): () => void {
     alive = false;
     loadedHosts.delete(serverId);
     unlisten();
+    void scriptEvents.release().catch(() => {});
     void release?.().catch(() => {});
   };
 }

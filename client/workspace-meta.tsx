@@ -3,6 +3,7 @@ import { Pressable, Text, View, type GestureResponderEvent } from "react-native"
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { openExternalUrl } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { agentStateLabel, type AgentState, type AgentStateCount } from "../shared/agent-states";
 import { checkIndicatorSvg, summarizeChecks, type CheckSummary } from "../shared/checks";
 import type { PrStatusEvent } from "../shared/pr-status";
 import { useSidebar } from "./context";
@@ -12,6 +13,7 @@ import {
   pullRequestChangeKey,
   pullRequestOf,
   pullRequestStateOf,
+  useAgentStateCounts,
   type PullRequestState,
   type PaseoWorkspace,
 } from "./data";
@@ -32,6 +34,34 @@ function Glyph({ icon, color, text, textColor }: { icon: string; color: string; 
           {text}
         </Text>
       ) : null}
+    </View>
+  );
+}
+
+function stateColor(state: AgentState, palette: Palette): string {
+  if (state === "needs_input") return palette.dotWarning;
+  if (state === "failed") return palette.dotDanger;
+  if (state === "attention") return palette.dotSuccess;
+  if (state === "running") return palette.dotRunning;
+  return palette.extraMuted;
+}
+
+/** One mark and count per state, like the app's subagent pill: "1 needs input  2 working". */
+function AgentStatesItem({ counts, palette }: { counts: readonly AgentStateCount[]; palette: Palette }) {
+  const labels = counts.map(agentStateLabel);
+  return (
+    <View
+      accessibilityLabel={`Agents: ${labels.join(", ")}`}
+      style={{ flexDirection: "row", alignItems: "center", columnGap: 8, minWidth: 0 }}
+    >
+      {counts.map((count, index) => (
+        <View key={count.state} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: stateColor(count.state, palette) }} />
+          <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: palette.muted }}>
+            {labels[index]}
+          </Text>
+        </View>
+      ))}
     </View>
   );
 }
@@ -175,6 +205,7 @@ export function WorkspaceMeta({
   hiddenChildren: number;
 }) {
   const { palette, settings, multiHost } = useSidebar();
+  const agentStates = useAgentStateCounts(workspace.ref);
   const head: MetaPart[] = [];
   const tail: MetaPart[] = [];
 
@@ -196,6 +227,12 @@ export function WorkspaceMeta({
       key: "pr",
       node: <PrItem url={pullRequest.url} number={prNumber} state={prState} palette={palette} />,
     });
+  }
+
+  // One agent's state is the row's status dot already; the counts earn their space from two up.
+  const agentCount = agentStates.reduce((total, count) => total + count.count, 0);
+  if (settings.show.agents && agentCount >= 2) {
+    tail.push({ key: "agents", node: <AgentStatesItem counts={agentStates} palette={palette} /> });
   }
 
   const checks = pullRequest ? summarizeChecks(pullRequest.checks, pullRequest.checksStatus) : null;
