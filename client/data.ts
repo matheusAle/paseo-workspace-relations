@@ -1,6 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { getPaseoClient, useAgents, useHosts, useWorkspaces, type WorkspaceRef } from "@getpaseo/plugin/client";
-import { agentState, countAgentStates, type AgentState, type AgentStateCount } from "../shared/agent-states";
+import { getPaseoClient, useAgents, useHosts, useWorkspaces } from "@getpaseo/plugin/client";
+import {
+  agentState,
+  countWorkspaceTabStates,
+  type AgentState,
+  type AgentStateCount,
+  type WorkspaceAgent,
+} from "../shared/agent-states";
+import { resolveParents, type ParentSources, type ResolvedParents } from "../shared/nesting";
+import { useParentOverrides } from "./parent-overrides";
 import { hostWorkspaceKey, useRecordedParents, type PaseoWorkspace } from "./workspace-store";
 
 export { useWorkspaceDescriptor, type PaseoWorkspace } from "./workspace-store";
@@ -17,11 +25,16 @@ export function useOnlineHostIds(): string[] {
 }
 
 /**
- * Workspace key -> parent workspace key. The workspace's recorded creator wins; otherwise fall back
- * to its parent agent's workspace, found with two grouped queries standing in for a bulk read.
+ * Each workspace's parent, as workspace keys. The user's override (workspace metadata) wins, then
+ * the creator the daemon recorded, then its parent agent's workspace, found with two grouped
+ * queries standing in for a bulk read. shared/nesting.ts has the precedence.
  */
-export function useParentWorkspaces(): ReadonlyMap<string, string> {
+export function useParentWorkspaces(): ResolvedParents & {
+  /** Workspace key -> overriding parent key, or null for one shown as a root. */
+  readonly overrideOf: ReadonlyMap<string, string | null>;
+} {
   const recorded = useRecordedParents();
+  const overrides = useParentOverrides();
   const allWorkspaces = useWorkspaces();
   const byParentAgent = useWorkspaces({
     groupBy: (workspace) => workspace.parentAgent?.key ?? ROOT,
@@ -32,7 +45,7 @@ export function useParentWorkspaces(): ReadonlyMap<string, string> {
     const keyOf = new Map<string, string>();
     for (const ref of allWorkspaces) keyOf.set(hostWorkspaceKey(ref.hostId, ref.id), ref.key);
 
-    const parentOf = new Map<string, string>();
+    const inferredOf = new Map<string, string>();
     const workspaceOfAgent = new Map<string, string>();
     for (const group of agentsByWorkspace) {
       for (const agent of group.items) workspaceOfAgent.set(agent.key, group.key);
@@ -41,34 +54,56 @@ export function useParentWorkspaces(): ReadonlyMap<string, string> {
       if (group.key === ROOT) continue;
       const parentWorkspace = workspaceOfAgent.get(group.key);
       if (!parentWorkspace) continue;
-      for (const workspace of group.items) {
-        if (workspace.key !== parentWorkspace) parentOf.set(workspace.key, parentWorkspace);
+      for (const workspace of group.items) inferredOf.set(workspace.key, parentWorkspace);
+    }
+
+    const overrideOf = new Map<string, string | null>();
+    const sources = allWorkspaces.map((ref): ParentSources => {
+      const recordedId = recorded.get(hostWorkspaceKey(ref.hostId, ref.id));
+      let override: string | null | undefined;
+      if (overrides.has(ref.key)) {
+        const parentId = overrides.get(ref.key) ?? null;
+        // A parent that's gone (archived) leaves the workspace a root, as a missing one does.
+        override = parentId === null ? null : (keyOf.get(hostWorkspaceKey(ref.hostId, parentId)) ?? null);
+        overrideOf.set(ref.key, override);
       }
-    }
-    for (const ref of allWorkspaces) {
-      const parentId = recorded.get(hostWorkspaceKey(ref.hostId, ref.id));
-      const parentKey = parentId ? keyOf.get(hostWorkspaceKey(ref.hostId, parentId)) : undefined;
-      if (parentKey && parentKey !== ref.key) parentOf.set(ref.key, parentKey);
-    }
-    return parentOf;
-  }, [recorded, allWorkspaces, byParentAgent, agentsByWorkspace]);
+      return {
+        key: ref.key,
+        override,
+        recorded: recordedId ? keyOf.get(hostWorkspaceKey(ref.hostId, recordedId)) : undefined,
+        inferred: inferredOf.get(ref.key),
+      };
+    });
+    return { ...resolveParents(sources), overrideOf };
+  }, [recorded, overrides, allWorkspaces, byParentAgent, agentsByWorkspace]);
 }
 
 /**
- * How many of a workspace's agents are in each state. Background helpers are left out, as the
- * app leaves them out of attention. Grouping by state keeps the result's identity while the
- * counts stay the same, so the row only re-renders when they change.
+ * Every workspace's own agent tabs, counted by state (shared/agent-states.ts has the rule). Telling
+ * a sub-agent from a tab needs its parent's workspace, so this reads all agents in one query; each
+ * agent's group key carries what the rule needs, and the result keeps its identity while no
+ * agent's state, parent or workspace changes.
  */
-export function useAgentStateCounts(workspaceRef: WorkspaceRef): AgentStateCount[] {
+export function useWorkspaceTabStates(): ReadonlyMap<string, AgentStateCount[]> {
   const groups = useAgents({
-    where: (agent) => agent.workspace.key === workspaceRef.key && !agent.background,
-    groupBy: (agent) => agentState(agent),
+    groupBy: (agent) =>
+      [agent.ref.key, agent.workspace.key, agent.parentAgent?.key ?? "", agent.background ? "1" : "0", agentState(agent)].join(
+        FIELD,
+      ),
   });
   return useMemo(
-    () => countAgentStates(groups.flatMap((group) => group.items.map(() => group.key as AgentState))),
+    () =>
+      countWorkspaceTabStates(
+        groups.map((group): WorkspaceAgent => {
+          const [key, workspaceKey, parentKey, background, state] = group.key.split(FIELD);
+          return { key, workspaceKey, parentKey: parentKey || null, background: background === "1", state: state as AgentState };
+        }),
+      ),
     [groups],
   );
 }
+
+const FIELD = "\u0001";
 
 export function projectKeyId(hostId: string, projectId: string): string {
   return `${hostId}\u0000${projectId}`;

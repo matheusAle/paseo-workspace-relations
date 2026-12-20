@@ -6,14 +6,13 @@ import { Icon } from "@getpaseo/plugin/client/ui";
 import { agentStateLabel, type AgentState, type AgentStateCount } from "../shared/agent-states";
 import { checkIndicatorSvg, summarizeChecks, type CheckSummary } from "../shared/checks";
 import type { PrStatusEvent } from "../shared/pr-status";
-import { useSidebar } from "./context";
+import { useSidebar, useTabStates } from "./context";
 import {
   primaryServiceOf,
   pullRequestNumberOf,
   pullRequestChangeKey,
   pullRequestOf,
   pullRequestStateOf,
-  useAgentStateCounts,
   type PullRequestState,
   type PaseoWorkspace,
 } from "./data";
@@ -42,7 +41,7 @@ function stateColor(state: AgentState, palette: Palette): string {
   if (state === "needs_input") return palette.dotWarning;
   if (state === "failed") return palette.dotDanger;
   if (state === "attention") return palette.dotSuccess;
-  if (state === "running") return palette.dotRunning;
+  if (state === "running" || state === "waiting") return palette.dotRunning;
   return palette.extraMuted;
 }
 
@@ -205,14 +204,14 @@ export function WorkspaceMeta({
   hiddenChildren: number;
 }) {
   const { palette, settings, multiHost } = useSidebar();
-  const agentStates = useAgentStateCounts(workspace.ref);
+  const agentStates = useTabStates(workspace.ref.key);
   const head: MetaPart[] = [];
   const tail: MetaPart[] = [];
 
   if (settings.show.branch && workspace.branch) {
     head.push({ key: "branch", node: <Glyph icon="GitBranch" color={palette.muted} text={workspace.branch} /> });
   }
-  if (settings.show.project) {
+  if (settings.show.project && workspace.projectDisplayName) {
     head.push({ key: "project", node: <Glyph icon="Folder" color={palette.muted} text={workspace.projectDisplayName} /> });
   }
   if (settings.show.host && multiHost && hostLabel) {

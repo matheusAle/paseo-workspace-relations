@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applySavedOrder, dropIndex, moveItem, reorderWithin } from "./order";
+import { applySavedOrder, dropIndex, moveItem, placeBeside, reorderWithin } from "./order";
+import { buildForest } from "./relations";
 
 describe("applySavedOrder", () => {
   it("orders known keys by the saved order", () => {
@@ -66,5 +67,29 @@ describe("dropIndex", () => {
 
   it("returns the start for an unknown row", () => {
     expect(dropIndex(rows, 9, 100)).toBe(9);
+  });
+});
+
+describe("placeBeside", () => {
+  it("moves a key next to its anchor and keeps hidden saved keys at the end", () => {
+    expect(placeBeside(["a", "b", "c", "d"], ["hidden", "a"], "d", "a", "after")).toEqual(["a", "d", "b", "c", "hidden"]);
+    expect(placeBeside(["a", "b", "c", "d"], [], "a", "d", "before")).toEqual(["b", "c", "a", "d"]);
+  });
+
+  it("leaves the order alone without the anchor", () => {
+    expect(placeBeside(["a", "b"], ["gone"], "a", "missing", "after")).toEqual(["a", "b", "gone"]);
+    expect(placeBeside(["a", "b"], [], "a", "a", "after")).toEqual(["a", "b"]);
+  });
+
+  it("puts a re-parented row beside its anchor among its new siblings", () => {
+    // x leaves p's children and is dropped after r1 at the top level, before r2.
+    const order = placeBeside(["r1", "p", "x", "r2"], [], "x", "r1", "after");
+    const forest = buildForest(order, new Map([["p", "r1"]]));
+    expect(forest).toEqual([
+      { key: "r1", children: [{ key: "p", children: [] }] },
+      { key: "x", children: [] },
+      { key: "r2", children: [] },
+    ]);
+    expect(forest.map((node) => node.key)).toEqual(["r1", "x", "r2"]);
   });
 });

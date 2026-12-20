@@ -9,6 +9,7 @@ import {
 } from "react";
 import { PanResponder, Platform, View, type ViewStyle } from "react-native";
 import { dropIndex, moveItem } from "../shared/order";
+import { useNestDrop } from "./nest-drop";
 
 // The app's activation: a mouse drag starts after deliberate movement, a touch drag after a hold.
 const MOUSE_DISTANCE = 6;
@@ -139,7 +140,11 @@ function SortableItem({
 /**
  * A vertical list whose items can be dragged into a new order, like the app's sidebar lists. The
  * row heading each item spreads `useSortableHandle()` to become its drag handle. The new order
- * shows at once and `onReorder` persists it.
+ * shows at once and `onReorder` persists it; without `onReorder` the list doesn't reorder.
+ *
+ * Inside a NestDropContext, a dragged row the coordinator knows can also land on another row (nest
+ * under it) or between the rows of another list (move there); the coordinator applies those, and
+ * this list then keeps its order.
  */
 export function SortableList({
   ids,
@@ -149,10 +154,11 @@ export function SortableList({
 }: {
   ids: readonly string[];
   enabled: boolean;
-  onReorder: (next: string[]) => void;
+  onReorder: ((next: string[]) => void) | null;
   renderItem: (id: string) => ReactNode;
 }) {
   const scope = useContext(DragScopeContext);
+  const nestDrop = useNestDrop();
   const joined = ids.join("\u0000");
   const [dropped, setDropped] = useState<string[] | null>(null);
   // The saved order arrives a moment after the drop; until then show the drop's order.
@@ -162,10 +168,11 @@ export function SortableList({
   const nodes = useRef(new Map<string, View | null>());
   /** The items' positions when the drag started, before anything moved. */
   const placed = useRef<{ y: number; height: number }[] | null>(null);
-  const [drag, setDrag] = useState<{ id: string; dy: number } | null>(null);
+  /** `reorder` is false while the drag would nest or move instead, so the siblings stay put. */
+  const [drag, setDrag] = useState<{ id: string; dy: number; reorder: boolean } | null>(null);
 
-  const live = useRef({ order, onReorder, scope });
-  live.current = { order, onReorder, scope };
+  const live = useRef({ order, onReorder, scope, nestDrop });
+  live.current = { order, onReorder, scope, nestDrop };
   /**
    * Where each item sits, measured when a drag starts. On web the DOM answers directly; onLayout
    * there misses moves and some resizes inside nested lists. Native items stack with no space
@@ -188,14 +195,23 @@ export function SortableList({
   const start = (id: string) => {
     placed.current = measure(live.current.order);
     live.current.scope.setActive(true);
-    setDrag({ id, dy: 0 });
+    live.current.nestDrop?.begin(id);
+    setDrag({ id, dy: 0, reorder: true });
+  };
+  const move = (id: string, dy: number) => {
+    const resolution = live.current.nestDrop?.update(id, dy) ?? null;
+    setDrag({ id, dy, reorder: resolution === null || resolution.kind === "reorder" });
   };
   const finish = (id: string, dy: number, commit: boolean) => {
     const layouts = placed.current;
     placed.current = null;
     setDrag(null);
     live.current.scope.setActive(false);
-    if (!commit || !layouts) return;
+    // The coordinator applies a nest or a move itself; only a reorder is this list's to save.
+    const resolution = live.current.nestDrop?.end(id, dy, commit) ?? null;
+    if (!commit || !layouts || (resolution !== null && resolution.kind !== "reorder")) return;
+    const onReorderNow = live.current.onReorder;
+    if (!onReorderNow) return;
     const current = live.current.order;
     const from = current.indexOf(id);
     if (from < 0) return;
@@ -203,10 +219,10 @@ export function SortableList({
     if (to === from) return;
     const next = moveItem(current, from, to);
     setDropped(next);
-    live.current.onReorder(next);
+    onReorderNow(next);
   };
-  const live2 = useRef({ start, finish, enabled });
-  live2.current = { start, finish, enabled };
+  const live2 = useRef({ start, move, finish, enabled });
+  live2.current = { start, move, finish, enabled };
 
   /*
    * The list, not the row, takes the gesture over. react-native-web (like React Native) asks only
@@ -269,7 +285,7 @@ export function SortableList({
         },
         onPanResponderMove: (_event, state) => {
           const current = gesture.current;
-          if (current.pressedId) setDrag({ id: current.pressedId, dy: current.startDy + state.dy });
+          if (current.pressedId) live2.current.move(current.pressedId, current.startDy + state.dy);
         },
         onPanResponderRelease: (_event, state) => {
           const current = gesture.current;
@@ -292,7 +308,7 @@ export function SortableList({
   let span = 0;
   if (drag && placed.current) {
     from = order.indexOf(drag.id);
-    to = dropIndex(placed.current, from, drag.dy);
+    to = drag.reorder && onReorder ? dropIndex(placed.current, from, drag.dy) : from;
     span = placed.current[from]?.height ?? 0;
   }
 

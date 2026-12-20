@@ -3,6 +3,7 @@ import { View, type ViewStyle } from "react-native";
 import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
 import {
   useHosts,
+  usePaseo,
   useProjects,
   useSettings,
   useWorkspaces,
@@ -10,16 +11,26 @@ import {
   type WorkspaceRef,
 } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
-import { applySavedOrder, reorderWithin } from "../shared/order";
+import { canNestUnder, isNested, nestTargets, overrideFor, type NestingGraph } from "../shared/nesting";
+import { applySavedOrder, placeBeside, reorderWithin } from "../shared/order";
 import { buildForest, someInTree, type RelationNode } from "../shared/relations";
 import { DEFAULT_SIDEBAR_SETTINGS, sidebarSettings, type SidebarSettings } from "../shared/settings";
 import { useImportAppOrder } from "./app-order";
-import { SidebarContext, useSidebar, type SidebarContextValue } from "./context";
-import { projectKeyId, useOnlineHostIds, useParentWorkspaces, useProjectKeys } from "./data";
+import {
+  NestingContext,
+  SidebarContext,
+  TabStatesContext,
+  useSidebar,
+  type NestingApi,
+  type SidebarContextValue,
+} from "./context";
+import { projectKeyId, useOnlineHostIds, useParentWorkspaces, useProjectKeys, useWorkspaceTabStates } from "./data";
 import { DisplayMenu } from "./display-menu";
 import { mostUrgent } from "./glyphs";
 import { LayerHost, useLayer } from "./layer";
 import { paletteFor } from "./look";
+import { NestDropContext, NestDropCoordinator, useNestDropRow, type DropHint } from "./nest-drop";
+import { writeParentOverride } from "./parent-overrides";
 import {
   DisplayButton,
   EmptyProjectRow,
@@ -27,13 +38,17 @@ import {
   SectionHeader,
   ShowMoreRow,
   STATUS_GROUPS,
-  StatusHeader,
+  GroupHeader,
+  indicatorColor,
 } from "./sections";
 import { DragScopeContext, SortableList } from "./sortable";
+import { useWorkspaceActions } from "./workspace-actions";
 import { useWorkspaceStreams } from "./workspace-store";
 import { INDENT, ROW_GLYPH_CENTER, WorkspaceRow } from "./workspace-row";
 
 const SHOW_MORE_LIMIT = 7;
+/** Hosts from 0.22 can run a workspace outside any project; the app lists those under "No project". */
+const NO_PROJECT_KEY = "\u0000no-project";
 const PINNED_LIMIT = 20;
 
 function timeOf(iso: string | null | undefined): number {
@@ -63,7 +78,7 @@ function useFilter(settings: SidebarSettings): (workspace: PluginWorkspaceSnapsh
     !workspace.archivingAt &&
     (settings.showBackground || !workspace.background) &&
     (settings.hostFilter.length === 0 || settings.hostFilter.includes(workspace.hostId)) &&
-    (settings.projectFilter.length === 0 || settings.projectFilter.includes(workspace.project.key)) &&
+    (settings.projectFilter.length === 0 || (!!workspace.project && settings.projectFilter.includes(workspace.project.key))) &&
     (settings.labelFilter.length === 0 || workspace.labels.some((label) => settings.labelFilter.includes(label)));
 }
 
@@ -74,20 +89,74 @@ interface TreeOptions {
   readonly toggleCollapsed: (key: string) => void;
   /** Saves a sibling list's new order; absent where the list isn't manually sorted. */
   readonly onReorder: ((siblings: string[]) => void) | null;
+  /**
+   * Each workspace's section, where rows can be dragged onto other rows to nest or unnest; null
+   * for lists without nesting (Pinned, status groups).
+   */
+  readonly sectionOf: ReadonlyMap<string, string> | null;
 }
 
 /** A list of sibling workspaces, each followed by its own sub-agent workspaces. */
-function WorkspaceTree({ nodes, depth, options }: { nodes: readonly RelationNode[]; depth: number; options: TreeOptions }) {
+function WorkspaceTree({
+  nodes,
+  depth,
+  parentKey,
+  options,
+}: {
+  nodes: readonly RelationNode[];
+  depth: number;
+  /** The workspace these are the children of; null for a section's top level. */
+  parentKey: string | null;
+  options: TreeOptions;
+}) {
   const byKey = new Map(nodes.map((node) => [node.key, node] as const));
   return (
     <SortableList
       ids={nodes.map((node) => node.key)}
-      enabled={options.onReorder !== null}
-      onReorder={(next) => options.onReorder?.(next)}
+      enabled={options.onReorder !== null || options.sectionOf !== null}
+      onReorder={options.onReorder}
       renderItem={(key) => {
         const node = byKey.get(key);
         const last = nodes[nodes.length - 1]?.key === key;
-        return node ? <WorkspaceNode node={node} depth={depth} last={last} options={options} /> : null;
+        return node ? (
+          <WorkspaceNode node={node} depth={depth} parentKey={parentKey} last={last} options={options} />
+        ) : null;
+      }}
+    />
+  );
+}
+
+/** A drop target's mark: a ring round the row to nest under, or a line where the row would land. */
+function DropHintMark({ hint, depth }: { hint: DropHint; depth: number }) {
+  const { palette } = useSidebar();
+  if (hint === "nest") {
+    return (
+      <View
+        pointerEvents="none"
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: 2,
+          borderRadius: 8,
+          borderWidth: 1.5,
+          borderColor: palette.dotRunning,
+        }}
+      />
+    );
+  }
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        position: "absolute",
+        left: 8 + depth * INDENT,
+        right: 0,
+        height: 2,
+        borderRadius: 1,
+        backgroundColor: palette.dotRunning,
+        ...(hint === "before" ? { top: -1 } : { bottom: 0 }),
       }}
     />
   );
@@ -144,14 +213,18 @@ function ParentStem({ depth }: { depth: number }) {
 function WorkspaceNode({
   node,
   depth,
+  parentKey,
   last,
   options,
 }: {
   node: RelationNode;
   depth: number;
+  parentKey: string | null;
   last: boolean;
   options: TreeOptions;
 }) {
+  const { palette } = useSidebar();
+  const drop = useNestDropRow(node.key, parentKey, options.sectionOf?.get(node.key) ?? null);
   const ref = options.refs.get(node.key);
   if (!ref) return null;
   const relationKey = `relation:${node.key}`;
@@ -159,7 +232,14 @@ function WorkspaceNode({
   const hasChildren = node.children.length > 0;
   return (
     <View>
-      <View>
+      <View ref={drop.ref}>
+        {/* Under the row, so the target's fill sits behind its text. */}
+        {drop.hint === "nest" ? (
+          <View
+            pointerEvents="none"
+            style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 2, borderRadius: 8, backgroundColor: palette.hover }}
+          />
+        ) : null}
         <WorkspaceRow
           workspaceRef={ref}
           depth={depth}
@@ -172,8 +252,11 @@ function WorkspaceNode({
         />
         {/* The parent's end of the guide: from under its status glyph to its children's line. */}
         {hasChildren && !collapsed ? <ParentStem depth={depth} /> : null}
+        {drop.hint ? <DropHintMark hint={drop.hint} depth={depth} /> : null}
       </View>
-      {hasChildren && !collapsed ? <WorkspaceTree nodes={node.children} depth={depth + 1} options={options} /> : null}
+      {hasChildren && !collapsed ? (
+        <WorkspaceTree nodes={node.children} depth={depth + 1} parentKey={node.key} options={options} />
+      ) : null}
       {/* Last, so it draws over the row's hover and selected fill. */}
       {depth > 0 ? <RelationGuide depth={depth} last={last} /> : null}
     </View>
@@ -185,9 +268,12 @@ function flatNodes(keys: readonly string[]): RelationNode[] {
 }
 
 function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
-  const { settings, saveSettings, toggleCollapsed } = useSidebar();
+  const { palette, settings, saveSettings, toggleCollapsed } = useSidebar();
   const layer = useLayer();
-  const parentOf = useParentWorkspaces();
+  const paseo = usePaseo();
+  const { report } = useWorkspaceActions();
+  const { parentOf, naturalParentOf, overrideOf } = useParentWorkspaces();
+  const [nestDrop] = useState(() => new NestDropCoordinator());
   const matches = useFilter(settings);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [dragActive, setDragActive] = useState(false);
@@ -219,12 +305,13 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
     where: (workspace) => matches(workspace) && workspace.pinnedAt === null,
     // Manual order starts from newest first; new workspaces join at the top, as in the app.
     orderBy: (a, b) => sortValue(b) - sortValue(a),
-    groupBy: (workspace) => workspace.project.key,
+    groupBy: (workspace) => workspace.project?.key ?? NO_PROJECT_KEY,
   });
   const byStatus = useWorkspaces({
     where: (workspace) => matches(workspace) && workspace.pinnedAt === null,
     orderBy: (a, b) =>
-      timeOf(b.statusEnteredAt) - timeOf(a.statusEnteredAt) || a.projectDisplayName.localeCompare(b.projectDisplayName),
+      timeOf(b.statusEnteredAt) - timeOf(a.statusEnteredAt) ||
+      (a.projectDisplayName ?? "").localeCompare(b.projectDisplayName ?? ""),
     groupBy: (workspace) => workspace.indicator,
   });
   const projectRefs = useProjects({
@@ -266,6 +353,96 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
     return manual ? applySavedOrder(keys, settings.workspaceOrder[projectKey] ?? [], "first") : keys;
   };
 
+  // Nesting stays within a section: one host's project, or its workspaces without one. Pinned and
+  // filtered-out rows sit in none (shared/nesting.ts, canNestUnder, has the rule).
+  const sectionOf = new Map<string, string>();
+  const sectionMembers = new Map<string, string[]>();
+  const groupOf = new Map<string, string>();
+  for (const group of byProject) {
+    for (const key of workspaceKeysOf(group.key)) {
+      const ref = refs.get(key);
+      if (!ref) continue;
+      const section = `${ref.hostId}\u0000${group.key}`;
+      sectionOf.set(key, section);
+      groupOf.set(key, group.key);
+      const members = sectionMembers.get(section);
+      if (members) members.push(key);
+      else sectionMembers.set(section, [key]);
+    }
+  }
+  const graph: NestingGraph = { parentOf, sectionOf };
+
+  /** Shows `key` under `parentKey` (null: as a root) at once, and stores it as an override. */
+  const setParent = (key: string, parentKey: string | null) => {
+    const ref = refs.get(key);
+    if (!ref || (parentOf.get(key) ?? null) === parentKey) return;
+    const value = overrideFor(naturalParentOf.get(key) ?? null, parentKey);
+    if (value === null) {
+      writeParentOverride(paseo, ref, null, report);
+      return;
+    }
+    const parentId = value.parent === null ? null : refs.get(value.parent)?.id;
+    if (parentId === undefined) return;
+    writeParentOverride(paseo, ref, { workspaceId: parentId }, report);
+  };
+
+  /** In Manual sort, keeps a re-parented row beside the sibling it was dropped by. */
+  const saveBeside = (key: string, anchor: string, place: "before" | "after") => {
+    const group = groupOf.get(key);
+    if (!manual || group === undefined || group === NO_PROJECT_KEY) return;
+    saveSettings({
+      workspaceOrder: {
+        ...settings.workspaceOrder,
+        [group]: placeBeside(workspaceKeysOf(group), settings.workspaceOrder[group] ?? [], key, anchor, place),
+      },
+    });
+  };
+
+  nestDrop.handlers = {
+    canNest: (child, target) => canNestUnder(graph, child, target),
+    nest: (child, target) => {
+      // A row nested by a drop joins the end of its new parent's children.
+      const siblings = (sectionMembers.get(sectionOf.get(child) ?? "") ?? []).filter(
+        (key) => key !== child && parentOf.get(key) === target,
+      );
+      setParent(child, target);
+      const lastSibling = siblings[siblings.length - 1];
+      if (lastSibling) saveBeside(child, lastSibling, "after");
+    },
+    move: (child, parentKey, anchor, place) => {
+      setParent(child, parentKey);
+      saveBeside(child, anchor, place);
+    },
+  };
+
+  const nestingNow: NestingApi = {
+    isNested: (key) => isNested(graph, key),
+    targetsOf: (key) =>
+      nestTargets(graph, key, sectionMembers.get(sectionOf.get(key) ?? "") ?? []).flatMap((target) => refs.get(target) ?? []),
+    parentOf: (key) => parentOf.get(key) ?? null,
+    canRestore: (key) => overrideOf.has(key) && overrideOf.get(key) !== (naturalParentOf.get(key) ?? null),
+    setParent,
+    restore: (key) => {
+      const ref = refs.get(key);
+      if (ref) writeParentOverride(paseo, ref, null, report);
+    },
+  };
+  // One stable object reading the latest render: rows don't re-render for it, and a menu opened
+  // before an update still acts on current data.
+  const nestingLive = useRef(nestingNow);
+  nestingLive.current = nestingNow;
+  const nesting = useMemo<NestingApi>(
+    () => ({
+      isNested: (key) => nestingLive.current.isNested(key),
+      targetsOf: (key) => nestingLive.current.targetsOf(key),
+      parentOf: (key) => nestingLive.current.parentOf(key),
+      canRestore: (key) => nestingLive.current.canRestore(key),
+      setParent: (key, parentKey) => nestingLive.current.setParent(key, parentKey),
+      restore: (key) => nestingLive.current.restore(key),
+    }),
+    [],
+  );
+
   const pinnedKeys = applySavedOrder(pinned.map((ref) => ref.key), settings.pinnedOrder, "last");
   const pinnedCollapsed = collapsedKeys.has("section:pinned");
   const pinnedLayout = visibleRoots(flatNodes(pinnedKeys), {
@@ -278,6 +455,44 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
   const projectByKey = new Map(projectRefs.map((ref) => [ref.key, ref] as const));
   const projectKeys = applySavedOrder(projectRefs.map((ref) => ref.key), settings.projectOrder, "last");
   const shownProjectKeys = projectKeys.filter((key) => !filtering || (itemsByProject.get(key) ?? []).length > 0);
+
+  // The app's No project section: a fixed group above the projects, not draggable, no "+".
+  const renderNoProject = () => {
+    const keys = workspaceKeysOf(NO_PROJECT_KEY);
+    if (keys.length === 0) return null;
+    const groupKey = `project:${NO_PROJECT_KEY}`;
+    const collapsed = collapsedKeys.has(groupKey);
+    const tree = visibleRoots(buildForest(keys, parentOf), {
+      limit: SHOW_MORE_LIMIT,
+      expanded: expanded.has(groupKey),
+      isPending,
+      selectedKey,
+    });
+    return (
+      <View style={{ paddingBottom: collapsed ? 0 : 12 }}>
+        <GroupHeader
+          label="No project"
+          icon="Folder"
+          color={palette.muted}
+          collapsed={collapsed}
+          onToggle={() => toggleCollapsed(groupKey)}
+        />
+        {collapsed ? null : (
+          <>
+            <WorkspaceTree
+              nodes={tree.visible}
+              depth={0}
+              parentKey={null}
+              options={{ refs, leading: "status", collapsedKeys, toggleCollapsed, onReorder: null, sectionOf }}
+            />
+            {tree.canToggle ? (
+              <ShowMoreRow expanded={expanded.has(groupKey)} onPress={() => toggleExpanded(groupKey)} />
+            ) : null}
+          </>
+        )}
+      </View>
+    );
+  };
 
   const renderProject = (projectKey: string) => {
     const projectRef = projectByKey.get(projectKey);
@@ -305,6 +520,7 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
               },
             })
         : null,
+      sectionOf,
     };
     return (
       <View style={{ paddingBottom: collapsed ? 0 : 12 }}>
@@ -318,7 +534,7 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
           <EmptyProjectRow projectRef={projectRef} />
         ) : (
           <>
-            <WorkspaceTree nodes={tree.visible} depth={0} options={options} />
+            <WorkspaceTree nodes={tree.visible} depth={0} parentKey={null} options={options} />
             {tree.canToggle ? (
               <ShowMoreRow expanded={expanded.has(groupKey)} onPress={() => toggleExpanded(groupKey)} />
             ) : null}
@@ -329,6 +545,8 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
   };
 
   return (
+    <NestingContext.Provider value={nesting}>
+    <NestDropContext.Provider value={nestDrop}>
     <DragScopeContext.Provider value={dragScope}>
       <ScrollView
         style={{ flex: 1 }}
@@ -344,7 +562,9 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
                 <WorkspaceTree
                   nodes={pinnedLayout.visible}
                   depth={0}
+                  parentKey={null}
                   options={{
+                    sectionOf: null,
                     refs,
                     leading: "status",
                     collapsedKeys,
@@ -365,6 +585,8 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
           trailing={<DisplayButton onPress={(anchor) => layer.openMenu({ anchor, width: 232, render: () => <DisplayMenu /> })} />}
         />
         {settings.grouping === "project" ? (
+          <>
+          {renderNoProject()}
           <SortableList
             ids={shownProjectKeys}
             enabled
@@ -373,6 +595,7 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
             }
             renderItem={renderProject}
           />
+          </>
         ) : (
           STATUS_GROUPS.map((status) => {
             const items = byStatus.find((group) => group.key === status.indicator)?.items ?? [];
@@ -387,10 +610,10 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
             });
             return (
               <View key={groupKey} style={{ paddingBottom: collapsed ? 0 : 12 }}>
-                <StatusHeader
-                  indicator={status.indicator}
+                <GroupHeader
                   label={status.label}
                   icon={status.icon}
+                  color={indicatorColor(status.indicator, palette)}
                   collapsed={collapsed}
                   onToggle={() => toggleCollapsed(groupKey)}
                 />
@@ -399,7 +622,8 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
                     <WorkspaceTree
                       nodes={tree.visible}
                       depth={0}
-                      options={{ refs, leading: "project", collapsedKeys, toggleCollapsed, onReorder: null }}
+                      parentKey={null}
+                      options={{ refs, leading: "project", collapsedKeys, toggleCollapsed, onReorder: null, sectionOf: null }}
                     />
                     {tree.canToggle ? (
                       <ShowMoreRow expanded={expanded.has(groupKey)} onPress={() => toggleExpanded(groupKey)} />
@@ -412,6 +636,8 @@ function SidebarBody({ selectedKey }: { selectedKey: string | null }) {
         )}
       </ScrollView>
     </DragScopeContext.Provider>
+    </NestDropContext.Provider>
+    </NestingContext.Provider>
   );
 }
 
@@ -426,6 +652,7 @@ export function RelationsSidebarView({ theme, layout, active, navigation, dismis
   const hosts = useHosts();
   // Live workspace details (services, pull request runtime, parent links) for every row below.
   useWorkspaceStreams(useOnlineHostIds());
+  const tabStates = useWorkspaceTabStates();
   const projectKeys = useProjectKeys();
   const labelGroups = useWorkspaces({ groupBy: (workspace) => [...workspace.labels] });
 
@@ -475,11 +702,13 @@ export function RelationsSidebarView({ theme, layout, active, navigation, dismis
 
   return (
     <SidebarContext.Provider value={context}>
+      <TabStatesContext.Provider value={tabStates}>
       <View ref={rootRef} style={{ flex: 1 }}>
         <LayerHost rootRef={rootRef} palette={palette}>
           <SidebarBody selectedKey={active.workspace?.key ?? null} />
         </LayerHost>
       </View>
+      </TabStatesContext.Provider>
     </SidebarContext.Provider>
   );
 }

@@ -3,7 +3,8 @@ export interface RelationNode {
   readonly children: readonly RelationNode[];
 }
 
-const MAX_DEPTH = 8;
+/** How deep the forest nests; a deeper chain is cut and its rest shown as roots. */
+export const MAX_DEPTH = 8;
 
 /**
  * Builds the relation forest from keys in display order and a key -> parent key map. Siblings keep

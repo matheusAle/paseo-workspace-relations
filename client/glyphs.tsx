@@ -3,6 +3,7 @@ import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { PluginWorkspaceSnapshot, WorkspaceIndicator } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { avatarLetter, identityColor, type Palette } from "./look";
+import { WAITING_MARK_SIZE, waitingMarkSvg } from "../shared/waiting-ring";
 
 function withAlpha(hex: string, alpha: number): string {
   const value = Number.parseInt(hex.replace("#", ""), 16);
@@ -67,6 +68,8 @@ export function StatusIndicator({
 }) {
   let glyph;
   if (indicator === "running") glyph = <RunningRing color={palette.dotRunning} />;
+  // No turn running, but waiting on work it started: the app's dashed ring, still and blue.
+  else if (indicator === "waiting") glyph = <WaitingMark color={palette.dotRunning} />;
   else if (indicator === "needs_input") glyph = <Icon name="CircleAlert" size={12} color={palette.dotWarning} />;
   else if (indicator === "attention") glyph = <Dot color={palette.dotSuccess} />;
   else if (indicator === "failed") {
@@ -93,7 +96,11 @@ export function StatusIndicator({
   return <View style={{ width: 16, height: 20, alignItems: "center", justifyContent: "center" }}>{glyph}</View>;
 }
 
-const BADGE_PRIORITY: readonly WorkspaceIndicator[] = ["needs_input", "failed", "running", "attention"];
+const BADGE_PRIORITY: readonly WorkspaceIndicator[] = ["needs_input", "failed", "running", "waiting", "attention"];
+
+export function WaitingMark({ color }: { color: string }) {
+  return <Icon icon={{ svg: waitingMarkSvg(color) }} size={WAITING_MARK_SIZE} color={color} />;
+}
 
 export function mostUrgent(indicators: Iterable<WorkspaceIndicator>): WorkspaceIndicator | null {
   const present = new Set(indicators);
@@ -116,6 +123,7 @@ export function ProjectAvatar({
   let badgeGlyph = null;
   if (badge === "needs_input") badgeGlyph = <Icon name="CircleAlert" size={12} color={palette.dotWarning} />;
   else if (badge === "running") badgeGlyph = <Dot color={palette.dotRunning} />;
+  else if (badge === "waiting") badgeGlyph = <WaitingMark color={palette.dotRunning} />;
   else if (badge === "failed") badgeGlyph = <Dot color={palette.dotDanger} />;
   else if (badge === "attention") badgeGlyph = <Dot color={palette.dotSuccess} />;
 

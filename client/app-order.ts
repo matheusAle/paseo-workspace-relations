@@ -52,7 +52,7 @@ export function useImportAppOrder({
   save: (patch: Partial<SidebarSettings>) => void;
 }): void {
   const projects = useProjects();
-  const workspacesByProject = useWorkspaces({ groupBy: (workspace) => workspace.project.key });
+  const workspacesByProject = useWorkspaces({ groupBy: (workspace) => workspace.project?.key ?? [] });
   const pending = Platform.OS === "web" && ready && !imported;
 
   useEffect(() => {

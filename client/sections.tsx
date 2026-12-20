@@ -4,6 +4,7 @@ import type { WorkspaceIndicator } from "@getpaseo/plugin";
 import { useProject, useRpc, useWorkspaces, type ProjectRef } from "@getpaseo/plugin/client";
 import { copyText, Icon } from "@getpaseo/plugin/client/ui";
 import { prStatusRefresh } from "../shared/pr-status";
+import { waitingIconSvg } from "../shared/waiting-ring";
 import { useSidebar } from "./context";
 import { ProjectAvatar } from "./glyphs";
 import { contextMenuProps, useLayer } from "./layer";
@@ -79,7 +80,7 @@ function openAppRoute(path: string): void {
 function ProjectMenu({ projectRef, rootPath, close }: { projectRef: ProjectRef; rootPath: string; close: () => void }) {
   const { palette } = useSidebar();
   const refresh = useRpc(prStatusRefresh);
-  const workspaces = useWorkspaces({ where: (workspace) => workspace.project.key === projectRef.key });
+  const workspaces = useWorkspaces({ where: (workspace) => workspace.project?.key === projectRef.key });
   return (
     <View>
       {Platform.OS === "web" ? (
@@ -220,27 +221,31 @@ export function ProjectHeader({
   );
 }
 
+/** Stands for the app's waiting ring, drawn as inline SVG rather than a named icon. */
+const WAITING_ICON = "waiting-ring";
+
 export const STATUS_GROUPS: readonly { indicator: WorkspaceIndicator; label: string; icon: string }[] = [
   { indicator: "needs_input", label: "Needs input", icon: "CircleAlert" },
   { indicator: "failed", label: "Failed", icon: "CircleX" },
   { indicator: "attention", label: "Ready to review", icon: "CircleCheck" },
   { indicator: "running", label: "Working", icon: "CircleDot" },
+  { indicator: "waiting", label: "Waiting", icon: WAITING_ICON },
   { indicator: "done", label: "Done", icon: "CircleCheck" },
 ];
 
-export function StatusHeader({ indicator, label, icon, collapsed, onToggle }: { indicator: WorkspaceIndicator; label: string; icon: string; collapsed: boolean; onToggle: () => void }) {
+export function indicatorColor(indicator: WorkspaceIndicator, palette: Palette): string {
+  if (indicator === "needs_input") return palette.dotWarning;
+  if (indicator === "failed") return palette.dotDanger;
+  if (indicator === "attention") return palette.dotSuccess;
+  // The app draws waiting in the working blue: both are busy, and neither asks anything of you.
+  if (indicator === "running" || indicator === "waiting") return palette.dotRunning;
+  return palette.muted;
+}
+
+/** A collapsible group heading: a status group, or the No project section. */
+export function GroupHeader({ label, icon, color, collapsed, onToggle }: { label: string; icon: string; color: string; collapsed: boolean; onToggle: () => void }) {
   const { palette } = useSidebar();
   const [hovered, setHovered] = useState(false);
-  const color =
-    indicator === "needs_input"
-      ? palette.dotWarning
-      : indicator === "failed"
-        ? palette.dotDanger
-        : indicator === "attention"
-          ? palette.dotSuccess
-          : indicator === "running"
-            ? palette.dotRunning
-            : palette.muted;
   return (
     <Pressable
       accessibilityRole="button"
@@ -261,7 +266,13 @@ export function StatusHeader({ indicator, label, icon, collapsed, onToggle }: { 
       })}
     >
       <View style={{ width: 16, height: 20, alignItems: "center", justifyContent: "center" }}>
-        <Icon name={hovered ? (collapsed ? "ChevronRight" : "ChevronDown") : icon} size={14} color={hovered ? CHEVRON_COLOR : color} />
+        {hovered ? (
+          <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={14} color={CHEVRON_COLOR} />
+        ) : icon === WAITING_ICON ? (
+          <Icon icon={{ svg: waitingIconSvg(14, color) }} size={14} color={color} />
+        ) : (
+          <Icon name={icon} size={14} color={color} />
+        )}
       </View>
       <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, color: palette.muted }}>
         {label}

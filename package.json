@@ -1,7 +1,7 @@
 {
   "name": "workspace-relations",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Nests sub-agent workspaces under the workspace that spawned them, with pull request drafts, approvals and conflicts.",
   "license": "MIT",
   "repository": {
@@ -26,7 +26,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.16.1",
+    "@getpaseo/plugin": "0.22.1",
     "@tanstack/react-query": "^5.90.11",
     "@types/react": "~19.2.0",
     "react": "19.1.0",

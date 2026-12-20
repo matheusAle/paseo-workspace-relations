@@ -13,10 +13,23 @@ export const SidebarSettingsSchema = z.object({
       pullRequest: z.boolean().default(true),
       services: z.boolean().default(true),
       labels: z.boolean().default(true),
-      /** Per-state agent counts when a workspace has two or more agents. */
+      /** Per-state counts of a workspace's own agent tabs, when it has two or more. */
       agents: z.boolean().default(true),
+      /** The app's waiting count and heartbeat count on the title line. */
+      waitingCount: z.boolean().default(true),
+      heartbeats: z.boolean().default(true),
     })
-    .default({ branch: false, project: false, host: true, pullRequest: true, services: true, labels: true, agents: true }),
+    .default({
+      branch: false,
+      project: false,
+      host: true,
+      pullRequest: true,
+      services: true,
+      labels: true,
+      agents: true,
+      waitingCount: true,
+      heartbeats: true,
+    }),
   // The app's default shows the state's word beside the glyph.
   checks: z.enum(["iconAndText", "icon", "hidden"]).default("iconAndText"),
   trailing: z.enum(["timestamp", "diff", "none"]).default("timestamp"),

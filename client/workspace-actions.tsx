@@ -2,8 +2,8 @@ import { useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
 import { usePaseo, useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
-import { copyText, Modal, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { useSidebar } from "./context";
+import { copyText, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { useSidebar, type NestingApi } from "./context";
 import { useWorkspaceDescriptor, type PaseoWorkspace } from "./data";
 import { useLayer } from "./layer";
 import type { Palette } from "./look";
@@ -146,20 +146,45 @@ export function useWorkspaceActions() {
     [paseo, layer, report, palette],
   );
 
-  return { archive, rename };
+  return { archive, rename, report };
 }
 
-export function WorkspaceMenu({ workspaceRef, close }: { workspaceRef: WorkspaceRef; close: () => void }) {
+/** One workspace the row can nest under, titled as its row is. */
+function NestTargetItem({ targetRef, current, onPress }: { targetRef: WorkspaceRef; current: boolean; onPress: () => void }) {
+  const { palette, settings } = useSidebar();
+  const target = useWorkspace(targetRef);
+  if (!target) return null;
+  return (
+    <MenuItem
+      label={settings.title === "branch" ? (target.branch ?? target.name) : target.name}
+      icon="CornerDownRight"
+      checked={current}
+      palette={palette}
+      onPress={onPress}
+    />
+  );
+}
+
+export function WorkspaceMenu({
+  workspaceRef,
+  nesting,
+  close,
+}: {
+  workspaceRef: WorkspaceRef;
+  /** Null outside the sidebar body, where rows have no nesting to change. */
+  nesting: NestingApi | null;
+  close: () => void;
+}) {
   const { palette, labelNames } = useSidebar();
   const paseo = usePaseo();
-  const toast = useToast();
   const workspace = useWorkspace(workspaceRef);
   const descriptor = useWorkspaceDescriptor(workspaceRef);
-  const { archive, rename } = useWorkspaceActions();
-  const [page, setPage] = useState<"root" | "labels">("root");
+  const { archive, rename, report } = useWorkspaceActions();
+  const [page, setPage] = useState<"root" | "labels" | "nest">("root");
   if (!workspace) return null;
 
-  const report = (error: unknown) => toast.error(error instanceof Error ? error.message : String(error));
+  const key = workspaceRef.key;
+  const nestTargets = nesting?.targetsOf(key) ?? [];
   const directory = descriptor?.workspaceDirectory ?? workspace.directory;
 
   if (page === "labels") {
@@ -185,6 +210,28 @@ export function WorkspaceMenu({ workspaceRef, close }: { workspaceRef: Workspace
             );
           })
         )}
+      </View>
+    );
+  }
+
+  if (page === "nest" && nesting) {
+    const currentParent = nesting.parentOf(key);
+    return (
+      <View>
+        <MenuBack title="Nest under" onPress={() => setPage("root")} palette={palette} />
+        <ScrollView style={{ maxHeight: 280 }}>
+          {nestTargets.map((targetRef) => (
+            <NestTargetItem
+              key={targetRef.key}
+              targetRef={targetRef}
+              current={targetRef.key === currentParent}
+              onPress={() => {
+                close();
+                if (targetRef.key !== currentParent) nesting.setParent(key, targetRef.key);
+              }}
+            />
+          ))}
+        </ScrollView>
       </View>
     );
   }
@@ -230,6 +277,31 @@ export function WorkspaceMenu({ workspaceRef, close }: { workspaceRef: Workspace
         }}
       />
       <MenuItem label="Labels" icon="Tag" submenu palette={palette} onPress={() => setPage("labels")} />
+      {nesting?.isNested(key) ? (
+        <MenuItem
+          label="Remove from parent"
+          icon="Unlink"
+          palette={palette}
+          onPress={() => {
+            close();
+            nesting.setParent(key, null);
+          }}
+        />
+      ) : null}
+      {nestTargets.length > 0 ? (
+        <MenuItem label="Nest under…" icon="ListTree" submenu palette={palette} onPress={() => setPage("nest")} />
+      ) : null}
+      {nesting?.canRestore(key) ? (
+        <MenuItem
+          label="Restore original parent"
+          icon="Undo2"
+          palette={palette}
+          onPress={() => {
+            close();
+            nesting.restore(key);
+          }}
+        />
+      ) : null}
       <MenuItem
         label="Archive"
         icon="Archive"

@@ -30,7 +30,34 @@ export function reorderWithin(
   const slots = displayed.filter((key) => members.has(key));
   if (slots.length !== group.length) return [...displayed];
   let next = 0;
-  const result = displayed.map((key) => (members.has(key) ? group[next++] : key));
+  return withHidden(
+    displayed.map((key) => (members.has(key) ? group[next++] : key)),
+    saved,
+  );
+}
+
+/**
+ * The saved order after `key` moved to just before or after `anchor`, as when a drag re-parents a
+ * workspace beside a new sibling. Siblings list in the order of the whole project's keys, so
+ * standing next to the anchor there puts it next to the anchor among its new siblings. Saved keys
+ * that aren't displayed keep their place at the end. Without the anchor, nothing moves.
+ */
+export function placeBeside(
+  displayed: readonly string[],
+  saved: readonly string[],
+  key: string,
+  anchor: string,
+  place: "before" | "after",
+): string[] {
+  const rest = displayed.filter((item) => item !== key);
+  const at = rest.indexOf(anchor);
+  if (at < 0 || key === anchor) return withHidden([...displayed], saved);
+  rest.splice(place === "before" ? at : at + 1, 0, key);
+  return withHidden(rest, saved);
+}
+
+/** `result` followed by the saved keys it doesn't hold, in their saved order. */
+function withHidden(result: string[], saved: readonly string[]): string[] {
   const seen = new Set(result);
   for (const key of saved) {
     if (seen.has(key)) continue;

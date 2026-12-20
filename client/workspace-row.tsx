@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import { useWorkspace, type WorkspaceRef } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useSidebar } from "./context";
+import { waitingIconSvg } from "../shared/waiting-ring";
+import { useNesting, useSidebar } from "./context";
 import { useWorkspaceDescriptor } from "./data";
 import { ProjectAvatar, StatusIndicator } from "./glyphs";
 import { contextMenuProps, useLayer } from "./layer";
@@ -47,6 +48,37 @@ function RowButton({ icon, label, onPress, palette, marginRight }: { icon: strin
   );
 }
 
+/**
+ * The app's title-line counts: how much the workspace's agents wait on (background work and agents
+ * they await), in the running blue with the waiting ring, and its heartbeats, muted. Both come
+ * from the workspace itself; hosts before 0.22 send neither.
+ */
+function TitleCounts({ waitingOn, heartbeats, palette }: { waitingOn: number; heartbeats: number; palette: Palette }) {
+  if (waitingOn === 0 && heartbeats === 0) return null;
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", columnGap: 8 }}>
+      {waitingOn > 0 ? (
+        <View
+          accessibilityLabel={`Waiting on ${waitingOn}`}
+          style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+        >
+          <Icon icon={{ svg: waitingIconSvg(12, palette.dotRunning) }} size={12} color={palette.dotRunning} />
+          <Text style={{ fontSize: 12, lineHeight: 20, color: palette.dotRunning }}>{waitingOn}</Text>
+        </View>
+      ) : null}
+      {heartbeats > 0 ? (
+        <View
+          accessibilityLabel={heartbeats === 1 ? "1 heartbeat" : `${heartbeats} heartbeats`}
+          style={{ flexDirection: "row", alignItems: "center", gap: 3 }}
+        >
+          <Icon name="HeartPulse" size={12} color={palette.muted} />
+          <Text style={{ fontSize: 12, lineHeight: 20, color: palette.muted }}>{heartbeats}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 export interface RelationControl {
   readonly childCount: number;
   readonly collapsed: boolean;
@@ -68,6 +100,7 @@ export function WorkspaceRow({
   const { palette, settings, navigation, dismiss, activeWorkspaceKey, hoverEnabled, hostLabels, projectColorKey } = useSidebar();
   const layer = useLayer();
   const { archive } = useWorkspaceActions();
+  const nesting = useNesting();
   const workspace = useWorkspace(workspaceRef);
   const descriptor = useWorkspaceDescriptor(workspaceRef);
   const rowRef = useRef<View>(null);
@@ -87,7 +120,8 @@ export function WorkspaceRow({
     layer.openMenu({
       ...target,
       width: 260,
-      render: (close) => <WorkspaceMenu workspaceRef={workspaceRef} close={close} />,
+      // The menu renders in the layer, outside the sidebar body that provides nesting.
+      render: (close) => <WorkspaceMenu workspaceRef={workspaceRef} nesting={nesting} close={close} />,
       onClose: () => setMenuOpen(null),
     });
   };
@@ -108,10 +142,15 @@ export function WorkspaceRow({
   }
 
   let leadingGlyph =
-    leading === "project" ? (
+    leading === "project" && !workspace.projectId ? (
+      // A workspace outside any project: the folder mark the app's No project section uses.
+      <View style={{ width: 16, height: 20, alignItems: "center", justifyContent: "center" }}>
+        <Icon name="Folder" size={14} color={palette.muted} />
+      </View>
+    ) : leading === "project" ? (
       <ProjectAvatar
-        name={workspace.projectDisplayName}
-        colorKey={projectColorKey(workspace.hostId, workspace.projectId)}
+        name={workspace.projectDisplayName ?? ""}
+        colorKey={projectColorKey(workspace.hostId, workspace.projectId ?? "")}
         badge={workspace.indicator === "done" ? null : workspace.indicator}
         badgeBackground={selected ? palette.selected : highlighted ? palette.hover : palette.surface0}
         palette={palette}
@@ -201,6 +240,11 @@ export function WorkspaceRow({
           >
             {title}
           </Text>
+          <TitleCounts
+            waitingOn={settings.show.waitingCount ? (descriptor?.waitingOn ?? 0) : 0}
+            heartbeats={settings.show.heartbeats ? (descriptor?.heartbeatCount ?? 0) : 0}
+            palette={palette}
+          />
           {showActions ? (
             <View style={{ flexDirection: "row", alignItems: "center" }}>
               {hoverEnabled ? (

@@ -17,11 +17,20 @@ request status on every row.
 - **The default sidebar, otherwise.** Project grouping (or status grouping), status indicators,
   timestamps, checks, services, labels, "Show more", the Pinned section, the hover card, the "+" to
   start a workspace in a project, and the display preferences menu.
+- **Agent states.** A workspace with two or more agent tabs shows a mark and count per state
+  ("1 needs input · 2 working · 1 done"). Sub-agents and background helpers aren't tabs, so they
+  aren't counted. The title line shows the app's waiting count (background work and awaited agents)
+  and heartbeat count on Paseo 0.22 and later.
 - **Drag to reorder.** Projects and pinned workspaces always; the workspaces in a project when Sort
   is Manual. Sub-agent workspaces reorder among their siblings, and a parent takes its sub-agents
   with it.
+- **Change the nesting.** "Remove from parent", "Nest under…" and "Restore original parent" in the
+  workspace menu, or drag a row onto the middle of another row to nest it (the target is outlined),
+  or between top-level rows to unnest it. Nesting stays within one project on one host (or the
+  host's No project list), can't form a loop and stops at eight levels; pinned workspaces can't be
+  nested. See [Changing the nesting](#changing-the-nesting).
 - **Workspace menu** from the ⋮ button or a right-click: copy path or branch, rename, pin, labels,
-  archive.
+  nesting, archive.
 
 ![Dragging a sub-agent workspace, with its own sub-agent, to the top of its siblings](assets/drag-reorder.gif)
 
@@ -50,6 +59,36 @@ read; otherwise the row shows the approval count alone. It's cached for an hour 
 base branch; Refresh pull requests reads it again.
 
 Requires Paseo 0.16.1 or later.
+
+## Changing the nesting
+
+Paseo records a workspace's creator (`parentWorkspaceId`) and offers no way to change it, so the
+plugin stores your choice as an override in the workspace's metadata:
+
+```json
+{ "workspace-relations.parent": { "workspaceId": "<parent workspace id>" } }
+```
+
+`"workspaceId": null` shows the workspace at the top level. The parent shown is the override if
+there is one, else the parent Paseo recorded, else the workspace of the agent that created it.
+Malformed values are ignored. Restore original parent removes the key. Metadata syncs across
+devices, is deleted with the workspace, and agents can see it with `inspect_workspace`.
+
+The rule for where a workspace can go: the same section, meaning the same host and the same project
+(or both outside any project), so a change never moves a row into another section. Not the
+workspace itself or one of its sub-workspaces, so no loop forms. And the moved subtree must fit
+within the eight-level depth cap. Pinned and filtered-out workspaces are outside every section.
+
+Dragging works with the mouse and with a touch hold, in any sort:
+
+- the middle half of another row nests under it, with that row outlined; an invalid target shows
+  nothing and the drop does nothing
+- between rows of the row's own list reorders it, as before (Manual sort only)
+- between rows of another list moves it there, so between top-level rows unnests it; a line marks
+  where it lands, and under Manual sort it keeps that place
+
+The change shows at once and is saved in the background. If saving fails, the row goes back and a
+message says why. Hosts older than workspace metadata report "Update the host to use metadata."
 
 ## Limitations
 

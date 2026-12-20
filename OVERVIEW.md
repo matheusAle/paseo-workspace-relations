@@ -17,9 +17,33 @@ workspaces in a project when Sort is Manual. With the mouse a drag starts once t
 on touch, hold the row first. The order is kept on this device. On web it starts from the order the
 default sidebar already has, copied once from the app's storage the first time the view loads.
 
+A workspace with two or more agent tabs shows how many are in each state: needs input, failed,
+ready to review, working, waiting, done. Sub-agents show in their parent's subagent track rather
+than as tabs, so they aren't counted, and neither are background helpers. On Paseo 0.22 and later
+the title line also shows the waiting count (background work and agents being waited on) and the
+heartbeat count, as the default sidebar does; Display preferences > Show turns each off. Workspaces
+outside any project are listed under No project.
+
 A workspace created by another workspace's agent appears indented under that workspace, as deep as
 the chain goes. Hover the parent and use its chevron to collapse them. Under Manual sort, sub-agent
 workspaces reorder among their siblings, and dragging a parent moves its sub-agent workspaces with it.
+
+You can change the nesting. A row's menu offers "Remove from parent" for a nested row, "Nest
+under…" with the workspaces it can go under, and "Restore original parent" once you have changed
+it. You can also drag a row onto the middle of another row to nest it there (the target is outlined
+while you hover it), or between the rows of another list to move it there: between top-level rows
+unnests it. Dropping between rows of its own list reorders, as before. A workspace can only nest
+under another of the same project on the same host (or another without a project, on that host),
+never under itself or one of its own sub-workspaces, and no deeper than eight levels; a pinned
+workspace can't be nested under or moved by drag. Targets outside that rule aren't highlighted.
+Dragging to nest works in every sort; under Manual sort a moved row also keeps its place beside
+the row it was dropped by.
+
+Paseo records which workspace created another and doesn't let it be changed, so your choice is
+stored separately, in the workspace's metadata under the key `workspace-relations.parent`
+(`{ "workspaceId": "<parent id>" }`, or `{ "workspaceId": null }` for a top-level row). It syncs
+to your other devices, is deleted with the workspace, and agents can read it with
+`inspect_workspace`. Restoring the original parent removes the key.
 
 Where it differs from the default sidebar: project icons show as letter avatars, the workspace menu
 has no Mark as read/unread or Open in file manager, and the project menu only has Open project
